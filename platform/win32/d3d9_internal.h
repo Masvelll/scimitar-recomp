@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -30,6 +32,14 @@ constexpr uint32_t FMT_DXT1 = 0x31545844, FMT_DXT2 = 0x32545844, FMT_DXT3 = 0x33
 uint32_t format_pitch(uint32_t fmt, uint32_t w);
 uint32_t format_rows(uint32_t fmt, uint32_t h);
 bool is_depth_format(uint32_t fmt);
+void release(uint32_t obj);
+void r_destroy_shader(void* compiled);
+void r_buffer_release(id<MTLBuffer> buffer, uint32_t offset, uint32_t length);
+
+inline uint64_t next_object_uid() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 struct Surface : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 1;
@@ -40,6 +50,9 @@ struct Surface : Native {
     uint32_t level = 0, face = 0;
     id<MTLTexture> tex = nil;      // standalone surfaces (render targets, depth): their own texture
     bool dirty = false;            // guest data newer than the texture
+    ~Surface() override {
+        if (data) gfree(data);
+    }
 };
 
 struct Texture : Native {
@@ -50,6 +63,7 @@ struct Texture : Native {
     std::vector<uint32_t> surfaces;  // guest Surface objects: level-major, faces within (cube)
     uint32_t lod = 0;
     id<MTLTexture> tex = nil;
+    id<MTLTexture> sampled_view = nil;  // swizzled view for sampling render-target textures
     bool dirty = true;               // some level's guest data is newer than the texture
     bool used = false;               // handed to a draw since `tex` was made
     ~Texture() override {
@@ -66,19 +80,27 @@ struct Buffer : Native {
     uint32_t offset = 0;             // `data` inside it
     bool index = false;
     bool used = false;               // bound by a draw since its memory last changed
+    ~Buffer() override {
+        r_buffer_release(mtl, offset, length);
+    }
 };
 
 struct Shader : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 4;
-    Shader() { kind = kKind; }
+    Shader() : uid(next_object_uid()) { kind = kKind; }
+    uint64_t uid = 0;
     bool vertex = false;
     std::vector<uint32_t> tokens;
     void* compiled = nullptr;        // the renderer's translation (d3d9_metal.mm)
+    ~Shader() override {
+        r_destroy_shader(compiled);
+    }
 };
 
 struct Declaration : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 5;
-    Declaration() { kind = kKind; }
+    Declaration() : uid(next_object_uid()) { kind = kKind; }
+    uint64_t uid = 0;
     std::vector<uint8_t> elements;  // D3DVERTEXELEMENT9 array, 8 bytes each, with its end marker
 };
 
@@ -94,6 +116,7 @@ struct Query : Native {
 struct Recorded {
     GuestFn fn = nullptr;
     std::vector<uint32_t> args;
+    uint32_t obj = 0;           // referenced object kept alive by the block
     int ptr = -1;               // which argument is a pointer (1-based, as arg())
     std::vector<uint8_t> blob;  // the data it points to
     uint32_t guest = 0;         // that data in guest memory, made on first Apply
@@ -103,6 +126,12 @@ struct StateBlock : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 7;
     StateBlock() { kind = kKind; }
     std::vector<Recorded> calls;  // recorded blocks: replayed by Apply
+    ~StateBlock() override {
+        for (const Recorded& r : calls) {
+            if (r.guest) gfree(r.guest);
+            if (r.obj) release(r.obj);
+        }
+    }
 };
 
 struct Renderer;

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -335,7 +336,6 @@ id<MTLTexture> texture_of(Texture* t) {
 
 // A render-target texture as shaders sample it: render targets are made
 // without a swizzle (L8, A8L8, X8R8G8B8 need one), so they get a view.
-std::map<Texture*, id<MTLTexture>> g_views;
 id<MTLTexture> sampled_view(Texture* t) {
     id<MTLTexture> tex = texture_of(t);
     if (!tex || !is_render_target(t->usage)) return tex;
@@ -343,13 +343,12 @@ id<MTLTexture> sampled_view(Texture* t) {
     const MTLTextureSwizzleChannels id_sw = {MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue,
                                              MTLTextureSwizzleAlpha};
     if (std::memcmp(&f.swizzle, &id_sw, sizeof id_sw) == 0) return tex;
-    auto it = g_views.find(t);
-    if (it != g_views.end() && it->second.parentTexture == tex) return it->second;
+    if (t->sampled_view && t->sampled_view.parentTexture == tex) return t->sampled_view;
     id<MTLTexture> v = [tex newTextureViewWithPixelFormat:tex.pixelFormat textureType:tex.textureType
                                                    levels:NSMakeRange(0, tex.mipmapLevelCount)
                                                    slices:NSMakeRange(0, tex.textureType == MTLTextureTypeCube ? 6 : 1)
                                                   swizzle:f.swizzle];
-    g_views[t] = v;
+    t->sampled_view = v;
     return v;
 }
 
@@ -1172,9 +1171,9 @@ bool prepare(Device* d, const Streams& st) {
     // The pipeline's key: everything the descriptor below depends on.
     const uint32_t* rs = d->render_state;
     PipelineKey key{};
-    key.w[0] = (uint64_t)(uintptr_t)cv;
-    key.w[1] = (uint64_t)(uintptr_t)cp;
-    key.w[2] = (uint64_t)(uintptr_t)decl;
+    key.w[0] = vs->uid;
+    key.w[1] = ps->uid;
+    key.w[2] = decl->uid;
     for (uint32_t s = 0; s < 16; s++) {
         if (!(used_streams >> s & 1)) continue;
         const uint64_t stride = st.buffer[s] ? st.stride[s] : 0;
@@ -1589,6 +1588,8 @@ void dump_pass(Device* d) {
 }
 
 }  // namespace
+
+void r_destroy_shader(void* compiled) { delete static_cast<Compiled*>(compiled); }
 
 void r_init(Device* d) {
     auto* r = new Renderer;

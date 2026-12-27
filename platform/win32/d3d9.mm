@@ -690,7 +690,7 @@ void recordable(Context& c) {
     Recorded r;
     r.fn = F;
     for (int k = 1; k < N; k++) r.args.push_back(arg(c, k));
-    if (Obj > 0) add_ref(arg(c, Obj));
+    if (Obj > 0) r.obj = arg(c, Obj), add_ref(r.obj);
     if (Ptr > 0 && arg(c, Ptr)) {
         const uint32_t bytes = Fixed ? (uint32_t)Fixed : (uint32_t)Per * arg(c, Count);
         r.ptr = Ptr;
@@ -952,6 +952,7 @@ template <uint32_t Type> void rs_GetType(Context& c) { ret(c, Type, 1); }
 void sf_GetContainer(Context& c) {
     Surface* s = as<Surface>(arg(c, 0));
     if (!s || !s->container) return ret(c, E_NOINTERFACE, 3);
+    add_ref(s->container);
     wr(arg(c, 2), s->container);
     ret(c, D3D_OK, 3);
 }
@@ -1325,6 +1326,10 @@ struct ConstantTable : Native {
     std::vector<ConstantInfo> constants;  // the table's, then array elements made on demand
     std::map<uint32_t, size_t> handles;   // handle -> index
     std::vector<uint32_t> handle_of;      // index -> handle
+    ~ConstantTable() override {
+        if (blob) gfree(blob);
+        for (uint32_t h : handle_of) gfree(h);
+    }
     uint32_t handle(size_t k) {
         while (handle_of.size() <= k) {
             const uint32_t h = galloc(4);
