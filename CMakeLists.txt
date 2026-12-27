@@ -63,6 +63,10 @@ add_executable(x87_fast_test tests/runtime/x87_fast_test.cpp)
 target_link_libraries(x87_fast_test PRIVATE scimitar_runtime)
 add_test(NAME x87_fast COMMAND x87_fast_test)
 
+add_executable(uplay_test tests/runtime/uplay_test.cpp platform/win32/uplay.cpp)
+target_link_libraries(uplay_test PRIVATE scimitar_platform scimitar_runtime)
+add_test(NAME uplay COMMAND uplay_test)
+
 set(LZO_FIXTURE ${CMAKE_SOURCE_DIR}/fixtures/ac2-1.0.1/lzo1x_decompress_safe.bin)
 set(LZO_FIXTURE_ADDR 0x0015c1c0)
 set(LZO_VECTORS ${CMAKE_SOURCE_DIR}/tests/lzo/vectors)
