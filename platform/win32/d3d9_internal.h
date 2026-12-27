@@ -142,6 +142,8 @@ struct Device : Native {
     StateBlock* recording = nullptr;  // between BeginStateBlock and EndStateBlock
     uint32_t hwnd = 0, behavior = 0;
     uint32_t pp[14] = {};  // D3DPRESENT_PARAMETERS
+    uint32_t refresh_hz = 60;
+    std::chrono::steady_clock::time_point next_present{};
     uint32_t d3d = 0;      // the IDirect3D9 that made it
     uint32_t backbuffer = 0, depth = 0;
     uint32_t render_targets[4] = {}, depth_stencil = 0;

@@ -1786,11 +1786,20 @@ void r_present(Device* d) {
         id<MTLTexture> bb = r->backbuffer_tex;
         CAMetalLayer* layer = d->layer;
         if (layer && bb) {
+            // Keep the Metal drawable matched to the back buffer's exact pixel
+            // dimensions so full-screen transitions never shrink a Retina
+            // back buffer to 1x points and presents take the lossless 1:1 blit.
+            const CGSize ds = layer.drawableSize;
+            if (bb.width > 0 && bb.height > 0 &&
+                ((NSUInteger)ds.width != bb.width || (NSUInteger)ds.height != bb.height))
+                layer.drawableSize = CGSizeMake(bb.width, bb.height);
+            static const bool no_sync = std::getenv("SCIMITAR_VSYNC") && std::getenv("SCIMITAR_VSYNC")[0] == '0';
+            layer.displaySyncEnabled = (d->pp[13] == 1) && !no_sync;
             // The drawable is taken on the render thread, when the frame is encoded.
             __block id<CAMetalDrawable> drawable = nil;
             auto next = [layer]() -> id<CAMetalDrawable> { return [layer nextDrawable]; };
-            const CGSize ds = layer.drawableSize;
-            if ((NSUInteger)ds.width == bb.width && (NSUInteger)ds.height == bb.height &&
+            const CGSize ds_now = layer.drawableSize;
+            if ((NSUInteger)ds_now.width == bb.width && (NSUInteger)ds_now.height == bb.height &&
                 layer.pixelFormat == bb.pixelFormat) {
                 record_run(r, [bb, next](id<MTLCommandBuffer> cb) {
                     id<CAMetalDrawable> drawable = next();
@@ -1821,28 +1830,29 @@ void r_present(Device* d) {
             (void)drawable;
         }
         save_screenshot(d);
-        // D3DPRESENT_INTERVAL_ONE waits for the display's refresh. A layer
-        // that is hidden or not composited hands out drawables at once, so
-        // presents are paced to 60 Hz here as well (Prince of Persia with
-        // vertical sync on has no frame limiter of its own: its loading
-        // screen ran at 1,400 fps and never finished).
-        if (d->pp[13] == 1) {
-            using sclock = std::chrono::steady_clock;
-            static sclock::time_point next;
-            const auto period = std::chrono::microseconds(16667);
-            const auto now = sclock::now();
-            if (next > now) std::this_thread::sleep_until(next);
-            next = std::max(next, now) + period;
-        }
         const uint64_t seq = submit(r, true);
         // One frame in flight: the render thread encodes this frame and the
         // GPU runs it while the game builds the next; the frame before must
-        // be done before its memory is reused.
+        // be done before its memory is reused. Submitting before VSync pacing
+        // lets the GPU finish this frame during the idle sleep window.
         wait_completed(r, r->prev_frame_seq);
         r->prev_frame_seq = seq;
         r->upload = r->uploads[d->frames & 1];
         r->upload_used = 0;
         recycle_retired();
+        // D3DPRESENT_INTERVAL_ONE waits for the display's refresh. A layer
+        // that is hidden or not composited hands out drawables at once, so
+        // presents are paced to the selected rate here as well (Prince of Persia with
+        // vertical sync on has no frame limiter of its own: its loading
+        // screen ran at 1,400 fps and never finished).
+        if (d->pp[13] == 1) {
+            using sclock = std::chrono::steady_clock;
+            auto& next = d->next_present;
+            const auto period = std::chrono::nanoseconds(1'000'000'000 / d->refresh_hz);
+            const auto now = sclock::now();
+            if (next > now) std::this_thread::sleep_until(next);
+            next = std::max(next, now) + period;
+        }
         input_frame(d->frames);
         pad_frame(d->frames);
         if (tracing() && (d->frames < 5 || d->frames % 300 == 0))
