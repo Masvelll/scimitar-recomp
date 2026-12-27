@@ -902,6 +902,7 @@ uint32_t make_shader(bool vertex, uint32_t tokens) {
             p += 4 * n;
         }
     }
+    r_prepare_shader(s);
     return create(vertex ? g_vt_vs : g_vt_ps, s);
 }
 

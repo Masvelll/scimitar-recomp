@@ -163,6 +163,9 @@ struct DynamicRegistrar {
 bool tracing();
 [[gnu::format(printf, 1, 2)]] void trace(const char* fmt, ...);
 
+// Optional shutdown hook (e.g. flushing the D3D9 pipeline cache before _exit).
+void flush_before_exit();
+
 }  // namespace scimitar::win32
 
 // Defines a shim: W32(kernel32, CreateFileA) { ... }.

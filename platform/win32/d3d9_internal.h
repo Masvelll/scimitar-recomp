@@ -182,6 +182,7 @@ void bind(uint32_t& slot, uint32_t obj);
 bool frame_traced(const Device* d);  // SCIMITAR_D3D_TRACE_FRAME(S)
 void r_init(Device* d);
 void r_reset(Device* d);
+void r_prepare_shader(const Shader* s);
 uint32_t r_issue_visibility(Query* q, uint32_t flags);
 uint32_t r_get_visibility(Query* q, uint32_t data, bool flush);
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil);
