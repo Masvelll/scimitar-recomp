@@ -76,6 +76,10 @@ target_link_libraries(recomp_core PUBLIC Zydis::Zydis)
 add_executable(scimitar-recomp recomp/src/main.cpp)
 target_link_libraries(scimitar-recomp PRIVATE recomp_core)
 
+add_executable(flag_liveness_test tests/recomp/flag_liveness_test.cpp)
+target_link_libraries(flag_liveness_test PRIVATE recomp_core)
+add_test(NAME flag_liveness COMMAND flag_liveness_test)
+
 add_executable(scimitar-analyze recomp/src/analyze_main.cpp)
 target_link_libraries(scimitar-analyze PRIVATE recomp_core)
 
