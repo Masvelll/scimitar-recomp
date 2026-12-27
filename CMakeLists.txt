@@ -63,6 +63,11 @@ add_executable(x87_fast_test tests/runtime/x87_fast_test.cpp)
 target_link_libraries(x87_fast_test PRIVATE scimitar_runtime)
 add_test(NAME x87_fast COMMAND x87_fast_test)
 
+add_executable(acr_havok_aabb_test tests/runtime/acr_havok_aabb_test.cpp games/acr/game.cpp)
+target_include_directories(acr_havok_aabb_test PRIVATE games/common)
+target_link_libraries(acr_havok_aabb_test PRIVATE scimitar_runtime)
+add_test(NAME acr_havok_aabb COMMAND acr_havok_aabb_test)
+
 add_executable(uplay_test tests/runtime/uplay_test.cpp platform/win32/uplay.cpp)
 target_link_libraries(uplay_test PRIVATE scimitar_platform scimitar_runtime)
 add_test(NAME uplay COMMAND uplay_test)
@@ -630,7 +635,7 @@ if(SCIMITAR_WINDOWS_GAMES)
     # the guest main thread on a host thread of its own (games/acr/main.cpp).
     if("acr" IN_LIST SCIMITAR_WINDOWS_GAMES)
         scimitar_add_windows_game(acr "${ACR_EXE}" 64 "${SCIMITAR_ACR_GEN_OPT}" games/acr/main.cpp
-            APP_NAME ACR APP_TITLE "Assassin's Creed Revelations")
+            APP_NAME ACR APP_TITLE "Assassin's Creed Revelations" OVERRIDES 0x2173090)
     endif()
     # Prince of Persia (2008, docs/POP_WINDOWS.md): the Windows executable of
     # the Mac (Cider) release, run like AC1.
