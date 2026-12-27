@@ -608,7 +608,8 @@ struct PipelineKeyHash {
 
 enum class Op : uint8_t {
     BeginPass, EndPass, Pipeline, DepthStencil, StencilRef, Cull, Fill, DepthBias, BlendColor, Viewport, Scissor,
-    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, Draw, DrawIndexed, Run,
+    VertexBytes, FragmentBytes, VertexBuffer, FragmentBuffer, FragmentTexture, FragmentSampler,
+    Draw, DrawIndexed, Run,
 };
 
 struct Cmd {
@@ -709,7 +710,17 @@ uint64_t bits_of(const void* p, size_t n) {  // a short value's bytes as a key (
     return h;
 }
 
+uint32_t upload_bytes(Device* d, const void* data, uint32_t n);
+
 void record_bytes(Renderer* r, Op op, uint8_t index, const void* data, size_t n) {
+    // Metal limits inline bytes to 4 KiB. Translated shaders can exceed
+    // that once their literal constants are included in the parameter array.
+    if (n > 4096) {
+        Cmd& c = record(r, op == Op::VertexBytes ? Op::VertexBuffer : Op::FragmentBuffer, index);
+        c.obj = r->upload;
+        c.u[0] = upload_bytes(r->dev, data, (uint32_t)n);
+        return;
+    }
     std::vector<uint8_t>& b = r->batch->bytes;
     const size_t off = (b.size() + 15) & ~(size_t)15;
     b.resize(off + n);
@@ -792,6 +803,7 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
         case Op::VertexBytes: [enc setVertexBytes:b.bytes.data() + c.u[0] length:c.u[1] atIndex:c.index]; break;
         case Op::FragmentBytes: [enc setFragmentBytes:b.bytes.data() + c.u[0] length:c.u[1] atIndex:c.index]; break;
         case Op::VertexBuffer: [enc setVertexBuffer:(id<MTLBuffer>)c.obj offset:c.u[0] atIndex:c.index]; break;
+        case Op::FragmentBuffer: [enc setFragmentBuffer:(id<MTLBuffer>)c.obj offset:c.u[0] atIndex:c.index]; break;
         case Op::FragmentTexture: [enc setFragmentTexture:(id<MTLTexture>)c.obj atIndex:c.index]; break;
         case Op::FragmentSampler: [enc setFragmentSamplerState:(id<MTLSamplerState>)c.obj atIndex:c.index]; break;
         case Op::Draw:
@@ -1656,6 +1668,10 @@ void resolve_feedback(Device* d) {
         bool hit = false;
         for (const View& v : colors) hit = hit || v.tex == tx->tex;
         if (!hit || r->feedback.count(tx)) continue;
+        // A previous draw may have left this target bound on an unused
+        // texture unit. Only copy it if prepare() will bind it for sampling.
+        Shader* ps = as<Shader>(d->ps);
+        if (!ps || compile(ps)->fragment.textures[u] == arb::TexTarget::None) continue;
         end_pass(r);
         id<MTLTexture> src = tx->tex;
         MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat
@@ -1878,6 +1894,13 @@ void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, ui
         NSUInteger sx = 0, sy = 0, sw = aw, sh = ah, dx = 0, dy = 0, dw = bw, dh = bh;
         if (src_rect) sx = rd(src_rect), sy = rd(src_rect + 4), sw = rd(src_rect + 8) - sx, sh = rd(src_rect + 12) - sy;
         if (dst_rect) dx = rd(dst_rect), dy = rd(dst_rect + 4), dw = rd(dst_rect + 8) - dx, dh = rd(dst_rect + 12) - dy;
+        // ACR passes the backbuffer's centered viewport again when copying
+        // between two viewport-sized bloom surfaces. Clipping that rectangle
+        // crops off the top of the image and stretches the rest. Rebase only
+        // this full-surface copy, keeping the real backbuffer crop intact.
+        if (!dst_rect && (sx || sy) && sw == aw && sh == ah && aw == bw && ah == bh &&
+            aw <= d->pp[0] && ah <= d->pp[1] && sx == (d->pp[0] - aw) / 2 && sy == (d->pp[1] - ah) / 2)
+            sx = sy = 0;
         if (sx >= aw || sy >= ah || dx >= bw || dy >= bh) return;
         sw = std::min(sw, aw - sx), sh = std::min(sh, ah - sy), dw = std::min(dw, bw - dx), dh = std::min(dh, bh - dy);
         if (!sw || !sh || !dw || !dh) return;
