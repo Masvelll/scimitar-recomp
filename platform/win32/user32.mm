@@ -774,6 +774,9 @@ W32(user32, SystemParametersInfoA) {
         int w, h;
         screen_size(&w, &h);
         wr(p, 0), wr(p + 4, 0), wr(p + 8, (uint32_t)w), wr(p + 12, (uint32_t)h);
+    } else if (action == 0x70 && p) {  // SPI_GETMOUSESPEED
+        // ACR scales DirectInput deltas by speed / 10. Use the Windows default.
+        wr(p, 10);
     } else if (p && (action == 0x3a || action == 0x34 || action == 0x32)) {
         // SPI_GETSTICKYKEYS / TOGGLEKEYS / FILTERKEYS: structures with a size first.
         const uint32_t size = rd(p);
@@ -790,6 +793,7 @@ W32(user32, EnumDisplayMonitors) {
     const uint32_t r = galloc(16);
     wr(r, 0), wr(r + 4, 0), wr(r + 8, (uint32_t)w), wr(r + 12, (uint32_t)h);
     if (proc) call_guest(c, proc, {0x10030, 0, r, data});
+    gfree(r);
     ret(c, 1, 4);
 }
 
