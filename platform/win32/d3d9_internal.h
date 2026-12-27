@@ -104,10 +104,15 @@ struct Declaration : Native {
     std::vector<uint8_t> elements;  // D3DVERTEXELEMENT9 array, 8 bytes each, with its end marker
 };
 
+struct VisibilityQuery;
+struct Renderer;
+constexpr uint32_t QUERY_OCCLUSION = 9;
 struct Query : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 6;
     Query() { kind = kKind; }
     uint32_t type = 0;
+    Renderer* renderer = nullptr;
+    std::shared_ptr<VisibilityQuery> visibility;
 };
 
 // A Set* call recorded between BeginStateBlock and EndStateBlock: the setter,
@@ -133,8 +138,6 @@ struct StateBlock : Native {
         }
     }
 };
-
-struct Renderer;
 
 struct Device : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 8;
@@ -179,6 +182,8 @@ void bind(uint32_t& slot, uint32_t obj);
 bool frame_traced(const Device* d);  // SCIMITAR_D3D_TRACE_FRAME(S)
 void r_init(Device* d);
 void r_reset(Device* d);
+uint32_t r_issue_visibility(Query* q, uint32_t flags);
+uint32_t r_get_visibility(Query* q, uint32_t data, bool flush);
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil);
 void r_draw(Device* d, uint32_t prim, uint32_t start_vertex, uint32_t prims);
 void r_draw_indexed(Device* d, uint32_t prim, int32_t base_vertex, uint32_t start_index, uint32_t prims);

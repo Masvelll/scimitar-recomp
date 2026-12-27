@@ -16,7 +16,8 @@
 // The game thread records each frame as compact commands (everything that
 // reads device state or guest memory happens there: pipelines, state
 // objects, texture uploads, constants, DrawPrimitiveUP data); a render thread
-// encodes them into one Metal command buffer per frame and commits it, while
+// encodes them into Metal command buffers (normally one per frame, with
+// earlier submissions for read-backs and visibility query flushes), while
 // the game builds the next frame, as a Windows driver does. One frame is in
 // flight: at Present the game waits for the frame before, so draws never race
 // the game's writes to the buffers they read.
@@ -608,7 +609,7 @@ struct PipelineKeyHash {
 
 enum class Op : uint8_t {
     BeginPass, EndPass, Pipeline, DepthStencil, StencilRef, Cull, Fill, DepthBias, BlendColor, Viewport, Scissor,
-    VertexBytes, FragmentBytes, VertexBuffer, FragmentBuffer, FragmentTexture, FragmentSampler,
+    VertexBytes, FragmentBytes, VertexBuffer, FragmentBuffer, FragmentTexture, FragmentSampler, Visibility,
     Draw, DrawIndexed, Run,
 };
 
@@ -619,16 +620,34 @@ struct Cmd {
     uint64_t u[6] = {};
 };
 
+// One buffer per submitted batch with queries. A query may outlive the batch
+// and span multiple passes. Each uninterrupted counting interval gets a slot.
+struct VisibilityBuffer {
+    id<MTLBuffer> buffer = nil;
+    size_t slots = 0;
+};
+struct VisibilityQuery {
+    struct Range {
+        std::shared_ptr<VisibilityBuffer> results;
+        size_t slot;
+    };
+    std::vector<Range> ranges;
+    uint64_t seq = 0;
+    bool active = false;
+};
+
 // Commands from the game thread to the render thread: a frame, or the part
 // of one before a read-back.
 struct Batch {
     std::vector<Cmd> cmds;
+    std::shared_ptr<VisibilityBuffer> visibility;
     std::vector<uint8_t> bytes;  // setVertexBytes/setFragmentBytes data
     std::vector<std::function<void(id<MTLCommandBuffer>)>> runs;  // copies, present, read-back
     bool commit = false;
     uint64_t seq = 0;
     void clear() {
         cmds.clear();
+        visibility.reset();
         bytes.clear();
         runs.clear();
         commit = false;
@@ -649,13 +668,16 @@ struct Renderer {
     Device* dev = nullptr;
     Batch* batch = nullptr;
     bool in_pass = false;
+    size_t pass_start = 0;
+    std::vector<std::weak_ptr<VisibilityQuery>> queries;
+    bool counting = false;
     PassState ps;
     uint64_t seq = 0, prev_frame_seq = 0;
     // The render thread's side and the hand-over.
     std::mutex lock;
     std::condition_variable cv;
     std::deque<Batch*> queue, pool;
-    uint64_t completed = 0;  // the last batch whose command buffer the GPU finished
+    std::atomic<uint64_t> completed{0};  // the last batch whose command buffer the GPU finished
     id<MTLCommandBuffer> rt_cmd = nil;
     View colors[4], depth;
     bool has_depth = false, has_stencil = false;
@@ -770,8 +792,9 @@ uint64_t submit(Renderer* r, bool commit) {
 
 // Waits until the GPU has finished the command buffer committed with batch `seq`.
 void wait_completed(Renderer* r, uint64_t seq) {
+    if (r->completed.load(std::memory_order_acquire) >= seq) return;
     std::unique_lock<std::mutex> l(r->lock);
-    r->cv.wait(l, [&] { return r->completed >= seq; });
+    r->cv.wait(l, [&] { return r->completed.load(std::memory_order_acquire) >= seq; });
 }
 
 // ---- encoding (render thread) ----
@@ -780,11 +803,24 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
     if (!r->rt_cmd) r->rt_cmd = [queue commandBuffer];
     id<MTLCommandBuffer> cb = r->rt_cmd;
     id<MTLRenderCommandEncoder> enc = nil;
+    if (b.visibility)
+        b.visibility->buffer = [queue.device newBufferWithLength:b.visibility->slots * sizeof(uint64_t)
+                                                         options:MTLResourceStorageModeShared];
     auto f = [](const Cmd& c, int k) { float v; uint32_t w = (uint32_t)c.u[k]; std::memcpy(&v, &w, 4); return v; };
     auto dbl = [](const Cmd& c, int k) { double v; std::memcpy(&v, &c.u[k], 8); return v; };
     for (const Cmd& c : b.cmds) {
         switch (c.op) {
-        case Op::BeginPass: enc = [cb renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor*)c.obj]; break;
+        case Op::BeginPass: {
+            MTLRenderPassDescriptor* rp = (MTLRenderPassDescriptor*)c.obj;
+            if (c.index) rp.visibilityResultBuffer = b.visibility->buffer;
+            enc = [cb renderCommandEncoderWithDescriptor:rp];
+            break;
+        }
+        case Op::Visibility:
+            if (b.visibility->buffer)
+                [enc setVisibilityResultMode:c.index ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeDisabled
+                                      offset:c.u[0]];
+            break;
         case Op::EndPass: [enc endEncoding], enc = nil; break;
         case Op::Pipeline: [enc setRenderPipelineState:(id<MTLRenderPipelineState>)c.obj]; break;
         case Op::DepthStencil: [enc setDepthStencilState:(id<MTLDepthStencilState>)c.obj]; break;
@@ -822,7 +858,8 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
         const uint64_t seq = b.seq;
         [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
             std::lock_guard<std::mutex> l(r->lock);
-            r->completed = std::max(r->completed, seq);
+            const uint64_t cur = r->completed.load(std::memory_order_relaxed);
+            if (seq > cur) r->completed.store(seq, std::memory_order_release);
             r->cv.notify_all();
         }];
         [cb commit];
@@ -920,6 +957,8 @@ bool pass(Device* d) {
         rp.renderTargetHeight = depth.tex.height;
     }
     r->pending_clear = false;
+    r->pass_start = r->batch->cmds.size();
+    r->counting = false;
     record(r, Op::BeginPass).obj = rp;
     r->in_pass = true;
     r->ps = PassState{};
@@ -1469,12 +1508,37 @@ uint32_t instances(Device* d) {
     return (f >> 30) == 1 ? std::max(1u, f & 0x3fffffff) : 1;
 }
 
+// Delay enabling visibility until a draw actually uses the pass. Overlapping
+// queries share the samples drawn while both are active.
+void count_visibility(Renderer* r) {
+    if (r->counting || r->queries.empty()) return;
+    // A guest can release an active query without issuing END.
+    auto& active = r->queries;
+    active.erase(std::remove_if(active.begin(), active.end(), [](const auto& v) { return v.expired(); }),
+                 active.end());
+    if (active.empty()) return;
+    Batch& b = *r->batch;
+    if (!b.visibility) b.visibility = std::make_shared<VisibilityBuffer>();
+    b.cmds[r->pass_start].index = 1;
+    const size_t slot = b.visibility->slots++;
+    record(r, Op::Visibility, 1).u[0] = slot * sizeof(uint64_t);
+    for (auto& weak : active) {
+        auto query = weak.lock();
+        if (!query) continue;
+        query->ranges.push_back({b.visibility, slot});
+        query->seq = r->seq + 1;
+    }
+    r->counting = true;
+}
+
 void record_draw(Renderer* r, MTLPrimitiveType type, uint64_t start, uint64_t count, uint64_t instances) {
+    count_visibility(r);
     Cmd& c = record(r, Op::Draw);
     c.u[0] = type, c.u[1] = start, c.u[2] = count, c.u[3] = instances;
 }
 void record_draw_indexed(Renderer* r, MTLPrimitiveType type, uint64_t count, MTLIndexType itype, id<MTLBuffer> ib,
                          uint64_t offset, uint64_t instances, int64_t base) {
+    count_visibility(r);
     Cmd& c = record(r, Op::DrawIndexed);
     c.obj = ib;
     c.u[0] = (uint64_t)type | (uint64_t)itype << 8, c.u[1] = count, c.u[2] = offset, c.u[3] = instances;
@@ -1600,6 +1664,53 @@ void dump_pass(Device* d) {
 }
 
 }  // namespace
+
+uint32_t r_issue_visibility(Query* q, uint32_t flags) {
+    Renderer* r = q->renderer;
+    if (flags != 2 && flags != 1) return D3DERR_INVALIDCALL;
+    if (flags == 1 && (!q->visibility || !q->visibility->active)) {
+        q->visibility.reset();  // END without an open bracket has no samples.
+        return D3D_OK;
+    }
+    if (r->in_pass && r->counting) record(r, Op::Visibility, 0);
+    r->counting = false;
+    auto& active = r->queries;
+    active.erase(std::remove_if(active.begin(), active.end(), [&](const auto& v) {
+        return v.lock() == q->visibility;
+    }), active.end());
+    if (flags == 2) {  // D3DISSUE_BEGIN discards any previous result.
+        if (!q->visibility) q->visibility = std::make_shared<VisibilityQuery>();
+        q->visibility->ranges.clear();
+        q->visibility->seq = 0;
+        active.push_back(q->visibility);
+    }
+    q->visibility->active = flags == 2;
+    return D3D_OK;
+}
+
+uint32_t r_get_visibility(Query* q, uint32_t data, bool flush) {
+    Renderer* r = q->renderer;
+    const auto& v = q->visibility;
+    if (!v) {  // A newly created query is already signaled.
+        if (data) wr(data, 0);
+        return D3D_OK;
+    }
+    if (v->active) return D3DERR_INVALIDCALL;
+    // ACR reads a group of results during the frame it draws them. Flush
+    // the whole group once, and let nonblocking polls return S_FALSE lock-free.
+    if (v->seq > r->seq && flush) submit(r, true);
+    if (v->seq > r->completed.load(std::memory_order_acquire)) return 1;
+    if (data) {
+        uint64_t samples = 0;
+        for (const auto& range : v->ranges) {
+            id<MTLBuffer> buffer = range.results->buffer;
+            if (!buffer) return D3DERR_NOTAVAILABLE;
+            samples += static_cast<const uint64_t*>(buffer.contents)[range.slot];
+        }
+        wr(data, (uint32_t)std::min<uint64_t>(samples, UINT32_MAX));
+    }
+    return D3D_OK;
+}
 
 void r_destroy_shader(void* compiled) { delete static_cast<Compiled*>(compiled); }
 

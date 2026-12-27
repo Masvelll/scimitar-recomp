@@ -1005,6 +1005,7 @@ void dv_CreateQuery(Context& c) {
     if (!out) return ret(c, D3D_OK, 3);
     auto* q = new Query;
     q->type = type;
+    q->renderer = as<Device>(arg(c, 0))->renderer;
     wr(out, create(g_vt_query, q));
     ret(c, D3D_OK, 3);
 }
@@ -1235,12 +1236,18 @@ void dc_GetDeclaration(Context& c) {
 void qr_GetType(Context& c) { ret(c, as<Query>(arg(c, 0))->type, 1); }
 uint32_t query_size(uint32_t type) { return type == 9 ? 4 : type == 8 ? 4 : type == 2 ? 4 : 8; }
 void qr_GetDataSize(Context& c) { ret(c, query_size(as<Query>(arg(c, 0))->type), 1); }
-void qr_Issue(Context& c) { ret(c, D3D_OK, 2); }
+void qr_Issue(Context& c) {
+    Query* q = as<Query>(arg(c, 0));
+    ret(c, q->type == QUERY_OCCLUSION ? r_issue_visibility(q, arg(c, 1)) : D3D_OK, 2);
+}
 void qr_GetData(Context& c) {
-    // Every query is done at once: events signalled, occlusion "all visible".
     Query* q = as<Query>(arg(c, 0));
     const uint32_t data = arg(c, 1), size = arg(c, 2);
-    if (data && size >= 4) wr(data, q->type == 9 ? 100000 : 1);
+    if (q->type == QUERY_OCCLUSION) {
+        if (data && size < 4) return ret(c, D3DERR_INVALIDCALL, 4);
+        return ret(c, r_get_visibility(q, data, arg(c, 3) & 1), 4);  // D3DGETDATA_FLUSH
+    }
+    if (data && size >= 4) wr(data, 1);
     if (data && size >= 8) wr(data + 4, 0);
     ret(c, D3D_OK, 4);
 }
