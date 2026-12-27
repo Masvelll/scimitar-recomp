@@ -718,7 +718,7 @@ void load_env(X87& s, const uint8_t* p) {
     std::memcpy(&cw, p, 2);
     std::memcpy(&sw, p + 4, 2);
     std::memcpy(&tags, p + 8, 2);
-    s.cw = cw;
+    load_cw(s, cw);
     s.sw = sw & ~0x3800;
     s.top = sw >> 11 & 7;
     s.valid = 0;

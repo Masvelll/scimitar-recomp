@@ -465,7 +465,7 @@ public:
             line(fmt("x87::set(%s, 0, x87::abs(x87::get(%s, 0)));", F, F));
             return;
         case ZYDIS_MNEMONIC_FLDCW:
-            line(fmt("%s.cw = rd16(M, %s);", F, ea(o[0]).c_str()));
+            line(fmt("x87::load_cw(%s, rd16(M, %s));", F, ea(o[0]).c_str()));
             return;
         case ZYDIS_MNEMONIC_FNSTCW:
             line(fmt("wr16(M, %s, %s.cw);", ea(o[0]).c_str(), F));
